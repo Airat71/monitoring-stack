@@ -40,6 +40,13 @@ jobs:
             prom/prometheus:v3.14.0 \
             check config /etc/prometheus/prometheus.yml
 
+      - name: Test alert rules
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/prometheus-grafana:/rules:ro" -w /rules \
+            prom/prometheus:v3.14.0 \
+            test rules alerts_test.yml
+
   validate-yaml:
     name: YAML lint
     runs-on: ubuntu-24.04
