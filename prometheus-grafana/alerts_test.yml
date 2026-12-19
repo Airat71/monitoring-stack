@@ -1,0 +1,338 @@
+# Unit tests for alerts.yml. Run with: promtool test rules alerts_test.yml (from this directory).
+# CI runs the same command. Each rule has a case where it fires; the rules that are easy to get
+# wrong also have a case where they must stay quiet.
+
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # --- instance ---------------------------------------------------------------------------------
+  - name: InstanceDown fires after 3 minutes of a failed scrape
+    interval: 1m
+    input_series:
+      - series: 'up{job="node-exporter", instance="web1:9100"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: InstanceDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: node-exporter, instance: "web1:9100"}
+            exp_annotations:
+              summary: "Target web1:9100 is down"
+              description: "node-exporter target web1:9100 has been unreachable for more than 3 minutes."
+
+  - name: InstanceDown stays quiet for a two-minute blip
+    interval: 1m
+    input_series:
+      - series: 'up{job="node-exporter", instance="web1:9100"}'
+        values: '1 0 0 1x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: InstanceDown
+        exp_alerts: []
+
+  - name: ServiceDown fires for a core service only, not for any other job
+    interval: 1m
+    input_series:
+      - series: 'up{job="prometheus", instance="localhost:9090"}'
+        values: '0x10'
+      - series: 'up{job="my-app", instance="app1:8080"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: prometheus, instance: "localhost:9090"}
+            exp_annotations:
+              summary: "Monitoring service prometheus is down"
+              description: "Core monitoring service prometheus on localhost:9090 has been down for more than 5 minutes."
+
+  # --- resources --------------------------------------------------------------------------------
+  # The idle counter grows by 6 per minute: 0.1 CPU-seconds per second, so the CPU is 90% busy.
+  - name: HighCPUUsage fires at 90% busy, the critical rule does not
+    interval: 1m
+    input_series:
+      - series: 'node_cpu_seconds_total{mode="idle", cpu="0", instance="web1:9100"}'
+        values: '0+6x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HighCPUUsage
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "web1:9100"}
+            exp_annotations:
+              summary: "High CPU on web1:9100"
+              description: "CPU usage is above 80% on web1:9100 for more than 10 minutes."
+      - eval_time: 20m
+        alertname: HighCPUUsageCritical
+        exp_alerts: []
+
+  - name: HighCPUUsageCritical fires at 98% busy
+    interval: 1m
+    input_series:
+      - series: 'node_cpu_seconds_total{mode="idle", cpu="0", instance="web1:9100"}'
+        values: '0+1.2x30'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: HighCPUUsageCritical
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: "web1:9100"}
+            exp_annotations:
+              summary: "Critical CPU on web1:9100"
+              description: "CPU usage is above 95% on web1:9100 for more than 5 minutes."
+
+  - name: HighCPUUsage stays quiet at 50% busy
+    interval: 1m
+    input_series:
+      - series: 'node_cpu_seconds_total{mode="idle", cpu="0", instance="web1:9100"}'
+        values: '0+30x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HighCPUUsage
+        exp_alerts: []
+
+  - name: HighMemoryUsage fires at 90% used, not at 80%
+    interval: 1m
+    input_series:
+      - series: 'node_memory_MemTotal_bytes{instance="web1:9100"}'
+        values: '100x30'
+      - series: 'node_memory_MemAvailable_bytes{instance="web1:9100"}'
+        values: '10x30'
+      - series: 'node_memory_MemTotal_bytes{instance="web2:9100"}'
+        values: '100x30'
+      - series: 'node_memory_MemAvailable_bytes{instance="web2:9100"}'
+        values: '20x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HighMemoryUsage
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "web1:9100"}
+            exp_annotations:
+              summary: "High memory on web1:9100"
+              description: "Memory usage is above 85% on web1:9100 for more than 10 minutes."
+
+  # Only the root filesystem counts: /data at 95% must not alert.
+  - name: DiskSpaceLow fires at 85% on /, the critical rule does not
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_size_bytes{instance="web1:9100", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '100x30'
+      - series: 'node_filesystem_avail_bytes{instance="web1:9100", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '15x30'
+      - series: 'node_filesystem_size_bytes{instance="web1:9100", device="/dev/sdb1", fstype="ext4", mountpoint="/data"}'
+        values: '100x30'
+      - series: 'node_filesystem_avail_bytes{instance="web1:9100", device="/dev/sdb1", fstype="ext4", mountpoint="/data"}'
+        values: '5x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: DiskSpaceLow
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "web1:9100", device: /dev/sda1, fstype: ext4, mountpoint: /}
+            exp_annotations:
+              summary: "Low disk space on web1:9100"
+              description: "Root filesystem usage is above 80% on web1:9100."
+      - eval_time: 20m
+        alertname: DiskSpaceCritical
+        exp_alerts: []
+
+  - name: DiskSpaceCritical fires at 95% on /
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_size_bytes{instance="web1:9100", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '100x30'
+      - series: 'node_filesystem_avail_bytes{instance="web1:9100", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '5x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DiskSpaceCritical
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: "web1:9100", device: /dev/sda1, fstype: ext4, mountpoint: /}
+            exp_annotations:
+              summary: "Critical disk space on web1:9100"
+              description: "Root filesystem usage is above 90% on web1:9100."
+
+  # Two CPUs and a load of 4 is 2.0 per CPU; a load of 2 would be 1.0.
+  - name: HighLoadAverage fires at 2.0 per CPU, not at 1.0
+    interval: 1m
+    input_series:
+      - series: 'node_cpu_seconds_total{mode="idle", cpu="0", instance="web1:9100"}'
+        values: '0+1x30'
+      - series: 'node_cpu_seconds_total{mode="idle", cpu="1", instance="web1:9100"}'
+        values: '0+1x30'
+      - series: 'node_load1{instance="web1:9100"}'
+        values: '4x30'
+      - series: 'node_cpu_seconds_total{mode="idle", cpu="0", instance="web2:9100"}'
+        values: '0+1x30'
+      - series: 'node_cpu_seconds_total{mode="idle", cpu="1", instance="web2:9100"}'
+        values: '0+1x30'
+      - series: 'node_load1{instance="web2:9100"}'
+        values: '2x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HighLoadAverage
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "web1:9100"}
+            exp_annotations:
+              summary: "High load on web1:9100"
+              description: "1-minute load average per CPU is above 1.5 on web1:9100."
+
+  # A snap package mounts a squashfs image read-only on purpose. That must not page anyone.
+  - name: FilesystemReadonly fires for ext4 and ignores squashfs
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_readonly{instance="web1:9100", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '1x10'
+      - series: 'node_filesystem_readonly{instance="web1:9100", device="/dev/loop0", fstype="squashfs", mountpoint="/snap/core/1"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: FilesystemReadonly
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: "web1:9100", device: /dev/sda1, fstype: ext4, mountpoint: /}
+            exp_annotations:
+              summary: "Filesystem is read-only on web1:9100"
+              description: "Mount / on web1:9100 is read-only."
+
+  # --- probes -----------------------------------------------------------------------------------
+  - name: BlackboxProbeFailed fires after 5 minutes of failed probes
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox", instance="https://example.com"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BlackboxProbeFailed
+        exp_alerts:
+          - exp_labels: {severity: critical, job: blackbox, instance: "https://example.com"}
+            exp_annotations:
+              summary: "Probe failed for https://example.com"
+              description: "Blackbox probe of https://example.com has been failing for more than 5 minutes."
+
+  # --- self-monitoring --------------------------------------------------------------------------
+  - name: PrometheusConfigReloadFailure fires when the last reload failed
+    interval: 1m
+    input_series:
+      - series: 'prometheus_config_last_reload_successful{job="prometheus", instance="localhost:9090"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: PrometheusConfigReloadFailure
+        exp_alerts:
+          - exp_labels: {severity: critical, job: prometheus, instance: "localhost:9090"}
+            exp_annotations:
+              summary: "Prometheus failed to reload its configuration"
+              description: "prometheus_config_last_reload_successful is 0. Fix prometheus.yml and reload."
+
+  - name: PrometheusNotConnectedToAlertmanager fires when none is discovered
+    interval: 1m
+    input_series:
+      - series: 'prometheus_notifications_alertmanagers_discovered{job="prometheus", instance="localhost:9090"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: PrometheusNotConnectedToAlertmanager
+        exp_alerts:
+          - exp_labels: {severity: warning, job: prometheus, instance: "localhost:9090"}
+            exp_annotations:
+              summary: "Prometheus has no Alertmanager"
+              description: "Prometheus is not connected to Alertmanager. Check alertmanager:9093 and alerting.alertmanagers."
+
+  # --- fail2ban ---------------------------------------------------------------------------------
+  # 3 bans per minute is 15 in five minutes. 1 per minute is 5, below the limit.
+  - name: Fail2banHighAttackRate fires at 3 bans a minute, not at 1
+    interval: 1m
+    input_series:
+      - series: 'f2b_jail_banned_total{jail="sshd", instance="web1:9191"}'
+        values: '0+3x20'
+      - series: 'f2b_jail_banned_total{jail="sshd", instance="web2:9191"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: Fail2banHighAttackRate
+        exp_alerts:
+          - exp_labels: {severity: warning, jail: sshd, instance: "web1:9191"}
+            exp_annotations:
+              summary: "High fail2ban ban rate on web1:9191"
+              description: "More than 10 bans in 5 minutes. The fail2ban exporter must be scraped for this rule to have data."
+
+  # The scrape succeeds (up is 1), but the exporter cannot read the fail2ban socket.
+  - name: Fail2banSocketDown fires while the target itself is up
+    interval: 1m
+    input_series:
+      - series: 'up{job="fail2ban", instance="web1:9191"}'
+        values: '1x10'
+      - series: 'f2b_up{job="fail2ban", instance="web1:9191"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: InstanceDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: Fail2banSocketDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: fail2ban, instance: "web1:9191"}
+            exp_annotations:
+              summary: "fail2ban exporter cannot read the socket on web1:9191"
+              description: "f2b_up is 0 for 5 minutes. The exporter process can still be up, so the Prometheus target stays UP. Check that /var/run/fail2ban/fail2ban.sock is a socket and that the container mounts that directory."
+
+  # --- optional exporters -----------------------------------------------------------------------
+  - name: PostgreSQLDown fires when pg_up is 0
+    interval: 1m
+    input_series:
+      - series: 'pg_up{job="postgres", instance="db1:9187"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: PostgreSQLDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: postgres, instance: "db1:9187"}
+            exp_annotations:
+              summary: "PostgreSQL exporter reports down on db1:9187"
+              description: "pg_up is 0. This rule stays inactive until a PostgreSQL exporter is scraped."
+
+  - name: RabbitMQDown fires when rabbitmq_up is 0
+    interval: 1m
+    input_series:
+      - series: 'rabbitmq_up{job="rabbitmq", instance="mq1:9419"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: RabbitMQDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: rabbitmq, instance: "mq1:9419"}
+            exp_annotations:
+              summary: "RabbitMQ exporter reports down on mq1:9419"
+              description: "rabbitmq_up is 0. This rule stays inactive until a RabbitMQ exporter is scraped."
+
+  - name: RedisDown fires when redis_up is 0
+    interval: 1m
+    input_series:
+      - series: 'redis_up{job="redis", instance="cache1:9121"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: RedisDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: redis, instance: "cache1:9121"}
+            exp_annotations:
+              summary: "Redis exporter reports down on cache1:9121"
+              description: "redis_up is 0. This rule stays inactive until a Redis exporter is scraped."
+
+  # The three rules above say they stay inactive without an exporter. This is by design, and it
+  # means a missing exporter is not an alert: no series, no rule result.
+  - name: optional exporter rules stay inactive when no exporter is scraped
+    interval: 1m
+    input_series:
+      - series: 'up{job="node-exporter", instance="web1:9100"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: PostgreSQLDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RabbitMQDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RedisDown
+        exp_alerts: []

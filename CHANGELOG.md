@@ -8,6 +8,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `prometheus-grafana/alerts_test.yml`: `promtool` unit tests for all 17 alert rules, run by CI. Each rule has a case where it fires. The rules that filter something out also have a case where they must stay quiet (a short blip for `InstanceDown`, `/data` for `DiskSpaceLow`, `squashfs` for `FilesystemReadonly`, a job outside the core list for `ServiceDown`, no exporter at all for the three optional-exporter rules). Before this, CI only checked that the rule files parse. Checked by breaking each rule in a copy (a threshold, a filter, a `for:`): the tests fail every time.
+
 ## [2.3.2] - 2026-11-17
 
 ### Fixed
